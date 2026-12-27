@@ -1,0 +1,68 @@
+name: Gerar APK
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Preparar chave de assinatura
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_SENHA: ${{ secrets.KEYSTORE_SENHA }}
+        run: |
+          test -n "$KEYSTORE_B64" -a -n "$KEYSTORE_SENHA" || { echo "::error::Faltam os secrets KEYSTORE_B64 e KEYSTORE_SENHA"; exit 1; }
+          echo "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/dark.keystore"
+      - name: Instalar ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip unzip autoconf libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev automake
+          pip install buildozer==1.5.0 cython==0.29.34 setuptools pygame
+      - name: Gerar sons e icone
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python - <<'PY'
+          import pygame, main
+          pygame.mixer.init(main.RATE, -16, 1)
+          pygame.init()
+          for name, song in main.SONGS.items():
+              main.Audio._get(name, song)
+          for name in main.EFFECTS:
+              main.Audio._get(name, lambda n=name: main.fx(*main.EFFECTS[n]))
+          icon = pygame.Surface((512, 512))
+          icon.fill(main.INK)
+          c = pygame.draw.circle
+          c(icon, main.BLOOD, (256, 256), 200, 14)
+          c(icon, (16, 4, 10), (256, 256), 160)
+          for x in (196, 316):
+              c(icon, (110, 8, 16), (x, 230), 42)
+              c(icon, (255, 40, 40), (x, 230), 24)
+          pygame.image.save(icon, "icon.png")
+          PY
+      - name: Compilar APK
+        run: |
+          sed -i "s/^android.numeric_version = .*/android.numeric_version = ${{ github.run_number }}/" buildozer.spec
+          export P4A_RELEASE_KEYSTORE="$RUNNER_TEMP/dark.keystore"
+          export P4A_RELEASE_KEYSTORE_PASSWD="${{ secrets.KEYSTORE_SENHA }}"
+          export P4A_RELEASE_KEYALIAS=dark
+          export P4A_RELEASE_KEYALIAS_PASSWD="${{ secrets.KEYSTORE_SENHA }}"
+          yes | buildozer android release
+          cp bin/*.apk DarkInfection.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DarkInfection
+          path: DarkInfection.apk
+      - name: Publicar download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ github.run_number }}" DarkInfection.apk --title "Dark Infection (build ${{ github.run_number }})" --notes "Baixe o DarkInfection.apk e instale no Android."
